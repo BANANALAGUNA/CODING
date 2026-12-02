@@ -1,0 +1,17 @@
+version: 3.0.3
+apkFileName: StitchImage.apk
+usesFramework:
+  ids:
+  - 1
+sdkInfo:
+  minSdkVersion: 28
+  targetSdkVersion: 28
+versionInfo:
+  versionCode: 1530000155
+  versionName: 3.0.0.31_200122
+resourcesInfo:
+  packageId: 127
+doNotCompress:
+- arsc
+- dex
+- png
