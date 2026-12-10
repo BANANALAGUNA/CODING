@@ -592,16 +592,17 @@ async function mhtSpritesCleanup(tabId) {
     }
     try {
         
-        await Promise.all([mhtInputLock(tab.id), mhtPermGuard(tab.id), mhtGuard(tab.id)]); await Promise.all([mhtLoopSample(tab.id), mhtMqSample(tab.id)]); mhtTick('loopAndMarquee'); await mhtMotionTime(tab.id); mhtTick('motionTime'); await mhtTrigInstall(tab.id); await mhtAnimState(tab.id); mhtTick('animState'); await mhtExpandVirtualRows(tab.id); mhtTick('linkAndVirtualRows');   await mhtChildFrames(tab.id); mhtTick('childFrames'); await mhtExpandAbsLists(tab.id); mhtTick('fillLists'); await mhtYtVolume(tab.id); mhtTick('ytVolume'); await mhtExpandSpacers(tab.id); mhtTick('spacersOnly'); await mhtDecorVideosTag(tab.id, false); await mhtCarouselCollect(tab.id); mhtTick('carouselCollect');
+        await Promise.all([mhtInputLock(tab.id), mhtPermGuard(tab.id), mhtGuard(tab.id)]); await Promise.all([mhtLoopSample(tab.id), mhtMqSample(tab.id)]); mhtTick('loopAndMarquee'); await mhtMotionTime(tab.id); mhtTick('motionTime'); await mhtTrigInstall(tab.id); await mhtVsStart(tab.id); await mhtGhostSlots(tab.id); await mhtAnimState(tab.id); mhtTick('animState'); await mhtExpandVirtualRows(tab.id); mhtTick('linkAndVirtualRows');   await mhtChildFrames(tab.id); mhtTick('childFrames'); await mhtExpandAbsLists(tab.id); mhtTick('fillLists'); await mhtYtVolume(tab.id); mhtTick('ytVolume'); await mhtExpandSpacers(tab.id); mhtTick('spacersOnly'); await mhtDecorVideosTag(tab.id, false); await mhtCarouselCollect(tab.id); mhtTick('carouselCollect'); await mhtVsRestore(tab.id);
     mhtTick('spacers');  await mhtFreezeHidden(tab.id);
         mhtTick('freezeHidden'); await mhtShadowStyles(tab.id);
         mhtTick('shadowStyles'); await mhtLazyThumbs(tab.id);
         mhtTick('lazyThumbs'); await mhtKeepControlColors(tab.id); mhtTick('controlColors'); await mhtMarkNested(tab.id);
-        mhtTick('markNested'); await mhtSettleDom(tab.id); mhtTick('settle'); await mhtMotionApply(tab.id); mhtTick('motion'); await mhtTfsApply(tab.id); mhtTick('virtualScroll'); await mhtAutoApply(tab.id); await mhtViewTriggerApply(tab.id); mhtTick('autoMotion'); await mhtMqApply(tab.id); await mhtChildFramesDedupe(tab.id); await mhtDrawerCollect(tab.id); await mhtHoverRevealCollect(tab.id); await mhtCarouselApply(tab.id); await mhtDrawerApply(tab.id); await mhtHoverRevealApply(tab.id); await mhtDecorVideosTag(tab.id, true); await mhtMarkNested(tab.id); mhtTick('carousel'); await mhtSpritesInline(tab.id); mhtTick('sprites'); await mhtClickLinks(tab.id); mhtTick('clickLinks'); await mhtTrimTail(tab.id); mhtTick('trimTail'); await mhtOverflowFix(tab.id); return await mhtCaptureWithFrames(tab.id, tab.url);
+        mhtTick('markNested'); await mhtSettleDom(tab.id); mhtTick('settle'); await mhtMotionApply(tab.id); mhtTick('motion'); await mhtTfsApply(tab.id); mhtTick('virtualScroll'); await mhtAutoApply(tab.id); await mhtViewTriggerApply(tab.id); mhtTick('autoMotion'); await mhtMqApply(tab.id); await mhtChildFramesDedupe(tab.id); await mhtDrawerCollect(tab.id); await mhtHoverRevealCollect(tab.id); await mhtCarouselApply(tab.id); await mhtDrawerApply(tab.id); await mhtHoverRevealApply(tab.id); await mhtDecorVideosTag(tab.id, true); await mhtMarkNested(tab.id); mhtTick('carousel'); await mhtSpritesInline(tab.id); mhtTick('sprites'); await mhtClickLinks(tab.id); mhtTick('clickLinks'); await mhtTrimTail(tab.id); mhtTick('trimTail'); await mhtOverflowFix(tab.id); await mhtVsFinish(tab.id); return await mhtCaptureWithFrames(tab.id, tab.url);
     }
     finally {
         try {
             mhtTick('captureTotal'); mhtTickReport();
+            await mhtVsCleanup(tab.id);
             await Promise.allSettled([
                 mhtClickLinksCleanup(tab.id), mhtTrimTailCleanup(tab.id), mhtSpritesCleanup(tab.id),
                 mhtHoverRevealCleanup(tab.id), mhtDrawerCleanup(tab.id), mhtCarouselCleanup(tab.id), mhtOverflowFixCleanup(tab.id), mhtMqCleanup(tab.id),
@@ -1204,52 +1205,1124 @@ async function mhtClickLinksCleanup(tabId) {
     try { await chrome.scripting.executeScript({ target: { tabId: tabId }, func: mhtClickLinksCleanupInPage }); } catch (e) { }
 }
 // === END MhtClickLinks ===
-// === MHT input lock (patch MhtInputLock) ===
-// While the page is captured the extension presses arrows, moves the viewport and changes the page. A click, a key or the
-// wheel of the user in this time would change the picture under the extension (a carousel at another slide, a video opened, the
-// page scrolled). For the whole capture every event of the user (mouse, pointer, touch, wheel, keys, drag, selection, context
-// menu) is stopped before the page sees it. The events that the extension makes itself are not "trusted" and pass.
-// Nothing is added to the page (no layer, no style), so nothing gets into the saved file. The user can still drag the scroll bar
-// itself or use the keys of the browser (Ctrl+W ...). The lock is removed at the end of the capture; if the extension is
-// stopped in the middle, the page frees itself after MHT_INPUT_LOCK_MAX_MS. Set MHT_INPUT_LOCK to false to switch it off.
+// === MHT input lock (patch MhtInputLock / FixScrollRead) ===
+// Block page interaction during capture without intercepting mouse movement or hover.
+// Native scrollbar dragging remains handled by Chrome, so the pointer stays aligned with the thumb.
 const MHT_INPUT_LOCK = true;
 const MHT_INPUT_LOCK_MAX_MS = 6e5;
-// Runs inside the page (top frame)
-function mhtInputLockInPage(maxMs) {
-    const KEY = '__saveAsMhtInputLock';
-    if (window[KEY]) return 'already';
-    const names = ['click', 'dblclick', 'auxclick', 'mousedown', 'mouseup', 'mousemove', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave',
-        'pointerdown', 'pointerup', 'pointermove', 'pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'pointercancel', 'contextmenu',
-        'wheel', 'keydown', 'keyup', 'keypress', 'touchstart', 'touchmove', 'touchend', 'touchcancel', 'dragstart', 'selectstart',
-        'compositionstart', 'paste', 'cut'];
-    const stop = function (e) {
-        if (!e.isTrusted) return;
-        e.preventDefault();
-        e.stopImmediatePropagation();
+function mhtInputLockInPage(op, maxMs) {
+    // PATCH FixScrollRead v1: do not block hover/drag (scroll lag fix)
+    const K = '__saveAsMhtInputLock';
+    const W = window;
+    const EV = ['mousedown', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu', 'wheel',
+        'pointerdown', 'pointerup', 'pointercancel',
+        'touchstart', 'touchmove', 'touchend', 'touchcancel', 'keydown', 'keyup', 'keypress', 'beforeinput', 'input', 'textInput',
+        'compositionstart', 'compositionupdate', 'compositionend', 'dragstart', 'drop',
+        'selectstart', 'cut', 'paste', 'gesturestart', 'gesturechange', 'gestureend'];
+    const release = function (st) {
+        try { EV.forEach(function (n) { W.removeEventListener(n, st.h, true); }); } catch (e) { }
+        try { W.removeEventListener('scroll', st.sh, true); } catch (e) { }
+        try { clearTimeout(st.t); } catch (e) { }
     };
-    const opt = { capture: true, passive: false };
-    names.forEach(function (n) { window.addEventListener(n, stop, opt); });
-    const timer = setTimeout(function () { try { window[KEY] && window[KEY](); } catch (e) { } }, maxMs);
-    window[KEY] = function () {
-        names.forEach(function (n) { window.removeEventListener(n, stop, opt); });
-        clearTimeout(timer);
-        try { delete window[KEY]; } catch (e) { window[KEY] = null; }
+    const old = W[K];
+    if (op === 'scrollOff') {
+        if (old) old.scroll = false;
+        return { scrollOff: !!old };
+    }
+    if (old) {
+        release(old);
+        try { delete W[K]; } catch (e) { W[K] = null; }
+    }
+    if (op !== 'on') return { off: true, had: !!old };
+    const st = { scroll: true, x: W.scrollX, y: W.scrollY, h: null, sh: null, t: 0, blocked: 0 };
+    st.h = function (ev) {
+        if (!ev.isTrusted) return;
+        st.blocked++;
+        try { ev.stopImmediatePropagation(); } catch (e) { }
+        try { ev.stopPropagation(); } catch (e) { }
+        if (ev.cancelable) { try { ev.preventDefault(); } catch (e) { } }
     };
-    return 'locked';
+    st.sh = function (ev) {
+        if (!st.scroll) return;
+        const t = ev.target;
+        if (t !== document && t !== document.documentElement && t !== document.scrollingElement) return;
+        if (Math.abs(W.scrollX - st.x) > 1 || Math.abs(W.scrollY - st.y) > 1) {
+            try { W.scrollTo({ left: st.x, top: st.y, behavior: 'instant' }); } catch (e) { try { W.scrollTo(st.x, st.y); } catch (e2) { } }
+        }
+    };
+    EV.forEach(function (n) { W.addEventListener(n, st.h, { capture: true, passive: false }); });
+    W.addEventListener('scroll', st.sh, true);
+    st.t = setTimeout(function () { release(st); if (W[K] === st) { try { delete W[K]; } catch (e) { W[K] = null; } } }, maxMs || 60000);
+    W[K] = st;
+    return { on: true, x: st.x, y: st.y };
 }
-function mhtInputUnlockInPage() {
-    try { if (window.__saveAsMhtInputLock) window.__saveAsMhtInputLock(); } catch (e) { }
-}
-async function mhtInputLock(tabId) {
+async function mhtInputLock(tabId, op) {
     if (!MHT_INPUT_LOCK) return;
-    try { await chrome.scripting.executeScript({ target: { tabId: tabId }, func: mhtInputLockInPage, args: [MHT_INPUT_LOCK_MAX_MS] }); }
-    catch (e) { console.warn('SaveAsMHT: input lock failed', e); }
+    op = op || 'on';
+    try {
+        await chrome.scripting.executeScript({
+            target: { tabId: tabId, allFrames: true },
+            func: mhtInputLockInPage,
+            args: [op, MHT_INPUT_LOCK_MAX_MS],
+        });
+    } catch (e) {
+        console.warn('SaveAsMHT: input lock (' + op + ') failed', e);
+    }
 }
 async function mhtInputUnlock(tabId) {
     if (!MHT_INPUT_LOCK) return;
-    try { await chrome.scripting.executeScript({ target: { tabId: tabId }, func: mhtInputUnlockInPage }); } catch (e) { }
+    try { await mhtInputLock(tabId, 'off'); } catch (e) { }
 }
 // === END MhtInputLock ===
+
+// === MHT virtual slots (patch MhtVirtualSlots, patch MhtGhostSlots2, patch MhtSlotRecorder, patch MhtUnhideSlots, patch MhtSlotSentinel) ===
+// Some feeds (Facebook groups, for example) keep a post in the DOM only while it is near the screen. A post that
+// is scrolled away is replaced by an EMPTY box (an inline min-height keeps its place). pageCapture saves the DOM, so
+// the saved .mht had the few mounted posts and empty boxes (blank space) instead of all the others.
+// What this patch does (nothing of the site is changed for good):
+//  1) before the scroll sweep of patch MhtAnimState a MutationObserver keeps every subtree that the site REMOVES when the
+//     place stays as an empty box. Two ways are known (patch MhtGhostSlots2 added the second one):
+//       a) the box itself is emptied (the same element stays, its children are removed);
+//       b) the whole post element is REPLACED by a NEW empty placeholder element (React and similar frameworks mount a
+//          different component: the old node leaves the DOM, a new empty node with min-height takes its place).
+//  2) a slot is not only remembered as an element: its PLACE in the tree is remembered too (a chain of ancestors and the
+//     child indexes down to the slot). When the site swapped the element in the meantime, the current element at that place
+//     is found again. So it does not matter whether the site re-uses the node or makes a new one.
+//  3) right before the other preparations of the capture a box that is still empty gets a copy of what it showed
+//     (the copy is marked data-save-as-mht-injected and is removed right after the capture). A box that the site filled
+//     again by itself keeps its own content. Right before the capture the check is repeated (a box emptied again by the site
+//     gets its copy, copies in boxes that the site filled are dropped).
+//  4) such boxes (and their direct children) are not written as scroll-driven animations by patch MhtMotion: mounting and
+//     unmounting a post is not an animation.
+//  5) (patch MhtSlotRecorder) the content script dist/mht-slot-recorder.js keeps, while the user scrolls, the content of every
+//     post that the site throws away. 'start' takes it over (only for the same page address). A copy goes only into a box whose
+//     height matches the height that was kept with it. After 'restore' a watcher puts the copy back at once when the site swaps a
+//     box for a new placeholder during the capture. 'finish' writes a report into <meta name="save-as-mht-debug"> of the saved file.
+//  6) (patch MhtUnhideSlots) Facebook does NOT remove a post that was scrolled away: it keeps the whole post inside the placeholder
+//     box (data-virtualized="true", inline min-height) but HIDDEN with the attribute hidden (or an inline display:none). Chrome's
+//     MHTML writer drops every element that has the attribute hidden, so the box came out empty in the .mht. In 'restore' (before
+//     patch MhtFreezeHidden) every place-keeping box (data-virtualized="true" / data-virtual="true" / inline min-height or height)
+//     whose content is completely hidden (all children, also through up to 3 single wrappers) and big (12+ elements) is shown:
+//     the attribute hidden and an inline display:none are removed. A watcher removes them again if the site puts them back
+//     during the capture. 'stop' puts back the exact old values. The copies written by 'restore' never carry hidden either.
+//  7) (patch MhtSlotSentinel) a box counts as EMPTY also when it holds only a few small hidden elements (no text): Facebook
+//     removes the post but leaves a small hidden element in the box, so before this patch no box was seen as empty and nothing
+//     was recorded, scrolled to or copied. The report in the saved file has a sample of such a box (census.sample).
+// Set MHT_VIRTUAL_SLOTS to false to switch the patch off.
+const MHT_VIRTUAL_SLOTS = true;
+const MHT_VS_MIN_ELEMENTS = 12;
+const MHT_VS_MIN_SLOT_PX = 60;
+const MHT_VS_MAX_SLOTS = 800;
+const MHT_VS_MAX_NODES = 250000;
+const MHT_VS_KEEP_MS = 300000;
+// Runs inside the page (MAIN world, the same world as the scroll sweep). op: 'start' | 'restore' | 'finish' | 'stop'
+function mhtVsInPage(op, opts) {
+    const W = window;
+    const KEY = '__saveAsMhtVs';
+    const INJ = 'data-save-as-mht-injected';
+    const skipTag = { SCRIPT: 1, STYLE: 1, LINK: 1, META: 1, TITLE: 1, BASE: 1, HEAD: 1, TEMPLATE: 1, NOSCRIPT: 1 };
+    const ours = function (n) {
+        return n.nodeType === 1 && (n.hasAttribute(INJ) || n.hasAttribute('data-save-as-mht-sr') || (!!n.id && String(n.id).indexOf('__save_as_mht') === 0));
+    };
+    const inlinePx = function (el, prop) {
+        const m = new RegExp('(?:^|;)\\s*' + prop + '\\s*:\\s*([\\d.]+)px', 'i').exec(el.getAttribute('style') || '');
+        return m ? parseFloat(m[1]) : 0;
+    };
+    // shows nothing: no text and no children, or only a few small HIDDEN children (Facebook leaves a small hidden element
+    // in the box of a post that was scrolled away; patch MhtSlotSentinel)
+    const quietKid = function (c) {
+        return !!skipTag[c.tagName] || c.hasAttribute('hidden') || /(?:^|;)\s*display\s*:\s*none/i.test(c.getAttribute('style') || '');
+    };
+    const isEmpty = function (el) {
+        if (el.childElementCount === 0) return (el.textContent || '').trim() === '';
+        let n = 0;
+        for (let c = el.firstElementChild; c; c = c.nextElementSibling) {
+            if (ours(c) || !quietKid(c)) return false;
+            n += 1 + c.getElementsByTagName('*').length;
+            if (n >= 12) return false;
+        }
+        for (let t = el.firstChild; t; t = t.nextSibling) if (t.nodeType === 3 && t.nodeValue.trim()) return false;
+        return true;
+    };
+    const sigOf = function (el) { return el.tagName + '|' + (el.getAttribute('class') || ''); };
+    // an empty box that keeps a place for content (a placeholder of a virtual list)
+    const slotLike = function (el) {
+        if (!el || el.nodeType !== 1 || skipTag[el.tagName] || ours(el) || !isEmpty(el)) return false;
+        const v = el.getAttribute('data-virtualized') || el.getAttribute('data-virtual');
+        if (v === 'true') return true;
+        return Math.max(inlinePx(el, 'min-height'), inlinePx(el, 'height')) >= opts.minSlotPx;
+    };
+    const kids = function (p) {
+        const a = [];
+        for (let c = p.firstElementChild; c; c = c.nextElementSibling) if (!ours(c)) a.push(c);
+        return a;
+    };
+    // the place of an element in the tree: the ancestors and the child indexes down to it
+    const locOf = function (el) {
+        const chain = [];
+        const path = [];
+        let n = el;
+        for (let d = 0; d < 8 && n && n.parentElement && n !== document.body && n !== document.documentElement; d++) {
+            const p = n.parentElement;
+            path.push(kids(p).indexOf(n));
+            chain.push(p);
+            n = p;
+        }
+        return { chain: chain, path: path, tag: el.tagName, sig: sigOf(el) };
+    };
+    // the element that is at that place NOW (the site may have swapped the element)
+    const resolve = function (loc) {
+        if (!loc || !loc.chain) return null;
+        for (let k = 0; k < loc.chain.length; k++) {
+            const a = loc.chain[k];
+            if (!a || !a.isConnected) continue;
+            let n = a;
+            for (let j = k; j >= 0 && n; j--) {
+                const i = loc.path[j];
+                if (i < 0) return null;
+                n = kids(n)[i] || null;
+            }
+            return n && n.tagName === loc.tag ? n : null;
+        }
+        return null;
+    };
+    const old = W[KEY];
+    // (patch MhtFeedFill) 'Loading...' placeholders of a feed (grey skeleton forms) are not saved: hidden for the capture.
+    // Only a block without any text, picture or field is hidden (the biggest such block around the loading mark).
+    const LOADA = 'data-save-as-mht-loader';
+    const LOADING = /^(?:loading|\u0437\u0430\u0433\u0440\u0443\u0437\u043a\u0430|cargando|carregando|chargement|wird geladen|laden|y\u00fckleniyor|caricamento|\u0142adowanie|\u52a0\u8f7d|\u8f09\u5165|\u8aad\u307f\u8fbc\u307f|\ub85c\ub529)/i;
+    const blankBlock = function (el) {
+        if ((el.innerText || '').replace(/[\s.\u2026]+/g, '') !== '') return false;
+        return !el.querySelector('img,video,canvas,iframe,picture,object,embed,input,textarea,select,a[href],[contenteditable="true"]');
+    };
+    const hideLoaders = function () {
+        let n = 0;
+        const marks = document.querySelectorAll('[data-visualcompletion="loading-state"],[role="progressbar"]:not([aria-valuenow]),[aria-busy="true"],[aria-label]');
+        for (let i = 0; i < marks.length && i < 20000; i++) {
+            const m = marks[i];
+            try {
+                if (!m.matches('[data-visualcompletion="loading-state"],[role="progressbar"]:not([aria-valuenow]),[aria-busy="true"]') && !LOADING.test((m.getAttribute('aria-label') || '').trim())) continue;
+                if (skipTag[m.tagName] || ours(m) || m.closest('[' + LOADA + ']') || m.closest('[' + INJ + ']') || !blankBlock(m)) continue;
+                let top = m;
+                for (let k = 0, p = m.parentElement; k < 8 && p && p !== document.body && p !== document.documentElement; k++, p = p.parentElement) {
+                    if (!blankBlock(p)) break;
+                    top = p;
+                }
+                if (top.offsetHeight < 40 || top.offsetWidth < 100) continue;
+                top.setAttribute(LOADA, top.hasAttribute('style') ? 'S' + top.getAttribute('style') : 'N');
+                top.style.setProperty('display', 'none', 'important');
+                n++;
+            } catch (e) { }
+        }
+        return n;
+    };
+    const showLoaders = function () {
+        document.querySelectorAll('[' + LOADA + ']').forEach(function (el) {
+            const v = el.getAttribute(LOADA) || 'N';
+            if (v.charAt(0) === 'S') el.setAttribute('style', v.slice(1)); else el.removeAttribute('style');
+            el.removeAttribute(LOADA);
+        });
+    };
+    if (op === 'start') {
+        if (old && old.stop) { try { old.stop(); } catch (e) { } }
+        const st = { map: new Map(), added: [], total: 0, mo: null, timer: 0, done: false, stop: null, slot: null, seen: new WeakSet(), anchors: new WeakSet() };
+        st.locOf = locOf;
+        st.resolve = resolve;
+        st.slotLike = slotLike;
+        st.sigOf = sigOf;
+        st.stop = function () {
+            try { showLoaders(); } catch (e) { } // patch MhtFeedFill
+            if (st.done) return;
+            try { if (st.unhideUndo) st.unhideUndo(); } catch (e) { }
+            st.done = true;
+            try { st.mo.disconnect(); } catch (e) { }
+            try { if (st.keeper) st.keeper.disconnect(); } catch (e) { }
+            clearTimeout(st.timer);
+            st.added.forEach(function (el) { try { el.remove(); } catch (e) { } });
+            st.added.length = 0;
+            st.map.clear();
+            try { if (W[KEY] === st) delete W[KEY]; } catch (e) { W[KEY] = null; }
+        };
+        // keeps what a slot showed (the bigger copy wins); used by patch MhtGhostSlots too
+        st.put = function (key, nodes, n, loc, h) {
+            if (st.done || !key) return false;
+            const prev = st.map.get(key);
+            if (prev && prev.n > n * 1.1) return true;
+            if (!prev && st.map.size >= opts.maxSlots) return false;
+            if (st.total - (prev ? prev.n : 0) + n > opts.maxNodes) return false;
+            if (prev) st.total -= prev.n;
+            const l = loc || (prev && prev.loc) || null;
+            st.map.set(key, { nodes: nodes, n: n, loc: l, h: h || (prev && prev.h) || 0 });
+            st.total += n;
+            st.seen.add(key);
+            if (l && l.chain && l.chain[0]) st.anchors.add(l.chain[0]);
+            return true;
+        };
+        // used by patch MhtMotion: true for an unmounted / remounted box, for its direct children and for the boxes of a slot place
+        st.slot = function (el) {
+            if (!el || st.done) return false;
+            if (st.map.has(el) || st.seen.has(el)) return true;
+            const p = el.parentElement;
+            return !!(p && (st.map.has(p) || st.seen.has(p) || st.anchors.has(p)));
+        };
+        st.mo = new MutationObserver(function (list) {
+            const touched = new Map();
+            for (let i = 0; i < list.length; i++) {
+                const r = list[i];
+                if (r.type !== 'childList') continue;
+                const t = r.target;
+                if (!t || t.nodeType !== 1 || skipTag[t.tagName] || ours(t)) continue;
+                let g = touched.get(t);
+                for (let k = 0; k < r.removedNodes.length; k++) {
+                    const n = r.removedNodes[k];
+                    if (n.nodeType !== 1 || skipTag[n.tagName] || ours(n)) continue;
+                    if (!g) { g = { nodes: [], n: 0, added: [] }; touched.set(t, g); }
+                    g.nodes.push(n);
+                    g.n += 1 + n.getElementsByTagName('*').length;
+                }
+                for (let k = 0; k < r.addedNodes.length; k++) {
+                    const n = r.addedNodes[k];
+                    if (n.nodeType !== 1 || skipTag[n.tagName] || ours(n)) continue;
+                    if (!g) { g = { nodes: [], n: 0, added: [] }; touched.set(t, g); }
+                    g.added.push(n);
+                }
+            }
+            touched.forEach(function (g, t) {
+                if (g.n < opts.minElements) return;
+                if (isEmpty(t)) {
+                    // a) the box is empty now and keeps its place (an inline min-height / height, or it still has a height)
+                    const h = Math.max(t.offsetHeight || 0, inlinePx(t, 'min-height'), inlinePx(t, 'height'));
+                    if (h < opts.minSlotPx) {
+                        // (patch MhtFeedFill2) the site may give the empty box its height a moment later: look again
+                        st.moLow = (st.moLow || 0) + 1;
+                        // (patch MhtFeedFill3) a box already marked as unloaded is kept at once; any other one is kept aside
+                        // until the save (Facebook gives the emptied box its height and mark only later, seconds later)
+                        const vv = t.getAttribute('data-virtualized') || t.getAttribute('data-virtual');
+                        if (vv === 'true') {
+                            if (st.put(t, g.nodes, g.n, locOf(t), 0)) st.moV = (st.moV || 0) + 1;
+                            return;
+                        }
+                        if (!st.pend) st.pend = [];
+                        if (st.pend.length < 400) st.pend.push({ t: t, nodes: g.nodes, n: g.n, loc: locOf(t) });
+                        const tt = t;
+                        const nodes = g.nodes;
+                        const cnt = g.n;
+                        setTimeout(function () {
+                            try {
+                                if (st.done || !tt.isConnected || !isEmpty(tt)) return;
+                                const h2 = Math.max(tt.offsetHeight || 0, inlinePx(tt, 'min-height'), inlinePx(tt, 'height'));
+                                if (h2 >= opts.minSlotPx && st.put(tt, nodes, cnt, locOf(tt), h2)) st.moLate = (st.moLate || 0) + 1;
+                            } catch (e) { }
+                        }, 120);
+                        return;
+                    }
+                    if (st.put(t, g.nodes, g.n, locOf(t), h)) st.moA = (st.moA || 0) + 1; // patch MhtFeedFill2: counted for the report
+                    return;
+                }
+                // b) the content element was replaced by a NEW empty placeholder element
+                const ph = g.added.filter(function (a) { return a.parentElement === t && slotLike(a); });
+                if (ph.length !== 1) return;
+                const p = ph[0];
+                let best = null;
+                let bn = 0;
+                g.nodes.forEach(function (n) {
+                    if (n.isConnected) return;
+                    const c = 1 + n.getElementsByTagName('*').length;
+                    if (c > bn) { bn = c; best = n; }
+                });
+                if (!best || bn < opts.minElements) return;
+                let nodes;
+                let cnt;
+                if (sigOf(best) === sigOf(p)) {
+                    nodes = [];
+                    for (let c = best.firstElementChild; c; c = c.nextElementSibling) if (!skipTag[c.tagName] && !ours(c)) nodes.push(c);
+                    cnt = bn - 1;
+                } else {
+                    nodes = [best];
+                    cnt = bn;
+                }
+                if (!nodes.length) return;
+                st.seen.add(best);
+                if (st.put(p, nodes, cnt, locOf(p), Math.max(inlinePx(p, 'min-height'), inlinePx(p, 'height')))) st.moB = (st.moB || 0) + 1; // patch MhtFeedFill2
+            });
+        });
+        st.mo.observe(document.documentElement, { childList: true, subtree: true });
+        // the content kept by the recorder while the user was scrolling (patch MhtSlotRecorder)
+        st.diag = { rec: { present: false, entries: 0, adopted: 0, otherPage: 0 } };
+        try {
+            const R = W.__saveAsMhtRec;
+            if (R && R.map) {
+                const pk = location.origin + location.pathname;
+                st.diag.rec.present = true;
+                st.diag.rec.entries = R.map.size;
+                st.diag.rec.seen = R.seen || 0;
+                R.map.forEach(function (r, k) {
+                    if (r.page !== pk) { st.diag.rec.otherPage++; return; }
+                    if (st.put(k, r.nodes, r.n, r.loc, r.h)) st.diag.rec.adopted++;
+                });
+            }
+        } catch (e) { st.diag.rec.error = String(e && e.message || e); }
+        // fail-safe: the memory is given back even if the worker never calls the cleanup
+        st.timer = setTimeout(st.stop, opts.keepMs || 300000);
+        W[KEY] = st;
+        return { on: true, rec: st.diag.rec };
+    }
+    const cur = old;
+    // (patch MhtFeedFill3) the boxes emptied while the worker jumped through the page that got their height (or the mark
+    // data-virtualized="true") only later: the content caught at the moment they were emptied goes into the store now
+    const adoptPending = function () {
+        const r = { waiting: 0, adopted: 0, filled: 0, gone: 0, notSlot: 0 };
+        const list = cur.pend || [];
+        const again = [];
+        cur.pend = [];
+        r.waiting = list.length;
+        for (let i = list.length - 1; i >= 0; i--) {
+            const p = list[i];
+            try {
+                const k = p.t.isConnected ? p.t : resolve(p.loc);
+                if (!k) { r.gone++; continue; }
+                if (!isEmpty(k)) { r.filled++; again.push(p); continue; }
+                // (patch MhtFeedFill4) the site may empty an inner wrapper of the post (and hide it): the place of the post is the
+                // empty box around it (with the mark or the height); the copy keeps the wrapper (a shown copy of it)
+                let s = k;
+                for (let up = 0; up < 4 && s && !slotLike(s); up++) {
+                    const q = s.parentElement;
+                    s = (q && q !== document.body && q !== document.documentElement && isEmpty(q)) ? q : null;
+                }
+                if (!s || !slotLike(s)) { r.notSlot++; again.push(p); continue; }
+                if (cur.map.has(s)) continue;
+                let nodes = p.nodes;
+                let cnt = p.n;
+                for (let c = k; c && c !== s; c = c.parentElement) {
+                    const w = c.cloneNode(false);
+                    w.removeAttribute('hidden');
+                    w.removeAttribute('id');
+                    const ps = w.getAttribute('data-save-as-mht-prev-style');
+                    if (ps !== null) {
+                        w.removeAttribute('data-save-as-mht-prev-style');
+                        if (ps.charAt(0) === 'S') w.setAttribute('style', ps.slice(1)); else w.removeAttribute('style');
+                    }
+                    if (w.style && w.style.getPropertyValue('display') === 'none') w.style.removeProperty('display');
+                    nodes.forEach(function (n) { if (!n.isConnected) w.appendChild(n.cloneNode(true)); });
+                    if (!w.firstChild) break;
+                    nodes = [w];
+                    cnt++;
+                }
+                if (s !== k) r.up = (r.up || 0) + 1;
+                const h = Math.max(s.offsetHeight || 0, inlinePx(s, 'min-height'), inlinePx(s, 'height'));
+                if (cur.put(s, nodes, cnt, locOf(s), h)) r.adopted++;
+            } catch (e) { }
+        }
+        cur.pend = again.reverse().slice(-400).concat(cur.pend);
+        cur.pendAdopted = (cur.pendAdopted || 0) + r.adopted;
+        if (r.waiting || !cur.pendLast) cur.pendLast = r; // patch MhtFeedFill4: the last pass that had something to do
+        return r;
+    };
+    if (!cur || cur.done) return { slots: 0 };
+    // --- patch MhtUnhideSlots: content kept hidden inside a place-keeping box ---
+    const UNH = 'data-save-as-mht-unhid';
+    const isHidden = function (c) {
+        return c.hasAttribute('hidden') || /(?:^|;)\s*display\s*:\s*none/i.test(c.getAttribute('style') || '');
+    };
+    const placeKeeper = function (el) {
+        const v = el.getAttribute('data-virtualized') || el.getAttribute('data-virtual');
+        if (v === 'true') return true;
+        return Math.max(inlinePx(el, 'min-height'), inlinePx(el, 'height')) >= opts.minSlotPx;
+    };
+    // the hidden children that make up the whole content of the box (through up to 3 single wrappers), or null
+    const hiddenContent = function (box) {
+        let p = box;
+        for (let d = 0; d < 4; d++) {
+            const k = kids(p);
+            if (!k.length) return null;
+            let text = '';
+            for (let t = p.firstChild; t; t = t.nextSibling) if (t.nodeType === 3) text += t.nodeValue;
+            if (text.trim()) return null;
+            if (k.every(isHidden)) return k;
+            if (k.length !== 1 || isHidden(k[0])) return null;
+            p = k[0];
+        }
+        return null;
+    };
+    const unhideOne = function (c) {
+        if (!cur.unhid) cur.unhid = [];
+        if (!c.hasAttribute(UNH)) {
+            cur.unhid.push({ el: c, hidden: c.getAttribute('hidden'), style: c.getAttribute('style') });
+            c.setAttribute(UNH, '1');
+        }
+        if (c.hasAttribute('hidden')) c.removeAttribute('hidden');
+        if (/(?:^|;)\s*display\s*:\s*none/i.test(c.getAttribute('style') || '')) c.style.removeProperty('display');
+        if (cur.unhideMo) { try { cur.unhideMo.observe(c, { attributes: true, attributeFilter: ['hidden', 'style'] }); } catch (e) { } }
+    };
+    const unhidePass = function () {
+        const rep = { boxes: 0, elements: 0, nodes: 0 };
+        if (!cur.unhideMo) {
+            // the site may hide them again during the capture: show them again at once
+            cur.unhideMo = new MutationObserver(function (list) {
+                if (cur.done) return;
+                for (let i = 0; i < list.length; i++) {
+                    const t = list[i].target;
+                    if (t && t.nodeType === 1 && t.hasAttribute(UNH) && isHidden(t)) { unhideOne(t); cur.rehid = (cur.rehid || 0) + 1; }
+                }
+            });
+        }
+        const boxes = document.querySelectorAll('[data-virtualized="true"],[data-virtual="true"],[style*="height"]');
+        for (let i = 0; i < boxes.length && i < 30000; i++) {
+            const b = boxes[i];
+            if (skipTag[b.tagName] || ours(b) || !placeKeeper(b)) continue;
+            const hid = hiddenContent(b);
+            if (!hid) continue;
+            let n = 0;
+            hid.forEach(function (c) { n += 1 + c.getElementsByTagName('*').length; });
+            if (n < opts.minElements) continue;
+            hid.forEach(unhideOne);
+            cur.seen.add(b);
+            rep.boxes++;
+            rep.elements += hid.length;
+            rep.nodes += n;
+        }
+        return rep;
+    };
+    const unhideUndo = function () {
+        try { if (cur.unhideMo) cur.unhideMo.disconnect(); } catch (e) { }
+        (cur.unhid || []).forEach(function (u) {
+            try {
+                if (u.hidden === null) u.el.removeAttribute('hidden'); else u.el.setAttribute('hidden', u.hidden);
+                if (u.style === null) u.el.removeAttribute('style'); else u.el.setAttribute('style', u.style);
+                u.el.removeAttribute(UNH);
+            } catch (e) { }
+        });
+        cur.unhid = [];
+    };
+    if (!cur.unhideUndo) cur.unhideUndo = unhideUndo;
+    // writes the copies into the boxes that are empty now (one copy per place, the biggest one)
+    const restorePass = function () {
+        const rep = { slots: cur.map.size, restored: 0, alreadyFilled: 0, swapped: 0, detached: 0, mismatch: 0, nodes: 0 };
+        const best = new Map();
+        cur.map.forEach(function (rec, key) {
+            let t = key.isConnected ? key : null;
+            if (!t) {
+                t = resolve(rec.loc);
+                if (t && !(slotLike(t) || !isEmpty(t))) t = null;
+                if (t) rep.swapped++;
+            }
+            if (!t) { rep.detached++; return; }
+            if (rec.h && isEmpty(t)) {
+                // the copy must fit the box: the site keeps the height of the post in the placeholder
+                const ph = Math.max(inlinePx(t, 'min-height'), inlinePx(t, 'height'));
+                if (ph && (ph < rec.h * 0.6 || ph > rec.h * 1.6)) { rep.mismatch++; return; }
+            }
+            const b = best.get(t);
+            if (!b || b.n < rec.n) best.set(t, rec);
+        });
+        best.forEach(function (rec, t) {
+            if (!isEmpty(t)) { rep.alreadyFilled++; return; }
+            const frag = document.createDocumentFragment();
+            let put = 0;
+            rec.nodes.forEach(function (n) {
+                if (n.isConnected) return;
+                const c = n.cloneNode(true);
+                if (c.hasAttribute('hidden')) c.removeAttribute('hidden');
+                if (isHidden(c)) c.style.removeProperty('display');
+                c.setAttribute(INJ, '1');
+                c.setAttribute('data-save-as-mht-copy', '1'); // patch MhtLinksFix2
+                cur.added.push(c);
+                frag.appendChild(c);
+                put++;
+            });
+            if (!put) return;
+            const fresh = Array.prototype.slice.call(frag.children); // patch MhtFeedFill5
+            t.appendChild(frag);
+            // (patch MhtFeedFill5) a copy hidden by a class of the site (the copy of a post wrapper the site had hidden when it
+            // unloaded the post) is shown: it stayed invisible and the place of the post stayed empty in the saved page
+            fresh.forEach(function (c) {
+                try {
+                    if (window.getComputedStyle(c).display === 'none') {
+                        c.style.setProperty('display', /^(?:SPAN|A|B|I|EM|STRONG|LABEL|SMALL)$/.test(c.tagName) ? 'inline' : 'block', 'important');
+                        cur.shownCopies = (cur.shownCopies || 0) + 1;
+                    }
+                } catch (e) { }
+            });
+            cur.seen.add(t);
+            rep.restored++;
+            rep.nodes += rec.n;
+        });
+        return rep;
+    };
+    // puts the copy back at once when the site swaps a box for a new placeholder (or empties it) during the capture
+    const startKeeper = function () {
+        if (cur.keeper) return;
+        cur.kept = 0;
+        let pending = false;
+        cur.keeper = new MutationObserver(function (list) {
+            if (pending || cur.done) return;
+            let hit = false;
+            for (let i = 0; i < list.length && !hit; i++) {
+                const r = list[i];
+                if (r.type !== 'childList') continue;
+                for (let k = 0; k < r.addedNodes.length && !hit; k++) {
+                    const n = r.addedNodes[k];
+                    if (n.nodeType !== 1 || ours(n)) continue;
+                    if (slotLike(n)) { hit = true; break; }
+                    const all = n.getElementsByTagName('*');
+                    if (all.length <= 12) for (let j = 0; j < all.length; j++) if (slotLike(all[j])) { hit = true; break; }
+                }
+                if (!hit && r.removedNodes.length && r.target && r.target.nodeType === 1 && cur.seen.has(r.target) && isEmpty(r.target)) hit = true;
+            }
+            if (!hit) return;
+            pending = true;
+            Promise.resolve().then(function () {
+                pending = false;
+                if (cur.done) return;
+                try { cur.kept += restorePass().restored; } catch (e) { }
+            });
+        });
+        cur.keeper.observe(document.documentElement, { childList: true, subtree: true });
+    };
+    const census = function () {
+        const c = { emptySlots: 0, copiedSlots: 0, virtualizedTrue: 0, hiddenSlots: 0, shownSlots: 0 };
+        const list = document.querySelectorAll('[data-virtualized],[data-virtual],[style*="height"]');
+        for (let i = 0; i < list.length && i < 30000; i++) {
+            const el = list[i];
+            if (ours(el)) continue;
+            const v = el.getAttribute('data-virtualized') || el.getAttribute('data-virtual');
+            if (v === 'true') {
+                c.virtualizedTrue++;
+                if (!c.sample) {
+                    let inner = '';
+                    for (let k = el.firstElementChild; k; k = k.nextElementSibling) if (!ours(k)) inner += k.outerHTML.slice(0, 300) + ' | ';
+                    c.sample = { kids: el.childElementCount, els: el.getElementsByTagName('*').length, text: (el.textContent || '').trim().length, inner: inner.slice(0, 900) };
+                }
+            }
+            if (slotLike(el)) c.emptySlots++;
+            else if (el.querySelector(':scope > [' + INJ + ']')) c.copiedSlots++;
+            else if (placeKeeper(el) && hiddenContent(el)) c.hiddenSlots++;
+            else if (el.querySelector('[' + UNH + ']')) c.shownSlots++;
+        }
+        return c;
+    };
+    if (op === 'restore') {
+        cur.diag = cur.diag || {};
+        try { cur.diag.censusBefore = census(); } catch (e) { }
+        cur.diag.unhide = unhidePass();
+        try { adoptPending(); } catch (e) { } // patch MhtFeedFill3
+        const r = restorePass();
+        r.unhidden = cur.diag.unhide.boxes;
+        cur.diag.restore = r;
+        startKeeper();
+        return r;
+    }
+    if (op === 'finish') {
+        // a box that the site filled again by itself while the worker was busy: its own content wins
+        let dropped = 0;
+        const keep = [];
+        cur.added.forEach(function (c) {
+            const p = c.parentElement;
+            if (!p || !c.isConnected) { try { c.remove(); } catch (e) { } return; }
+            let own = false;
+            for (let e = p.firstElementChild; e; e = e.nextElementSibling) {
+                if (!e.hasAttribute(INJ) && !quietKid(e)) { own = true; break; }
+            }
+            if (own) { c.remove(); dropped++; } else keep.push(c);
+        });
+        cur.added = keep;
+        // a box that the site emptied again (or swapped for a new placeholder) after 'restore' gets its copy now
+        const un2 = unhidePass();
+        try { adoptPending(); } catch (e) { } // patch MhtFeedFill3
+        const again = restorePass();
+        const loaders = hideLoaders(); // patch MhtFeedFill
+        const out = { loaders: loaders, kept: keep.length, dropped: dropped, again: again.restored, swapped: again.swapped, mismatch: again.mismatch, keeper: cur.kept || 0, unhiddenAgain: un2.boxes, rehid: cur.rehid || 0 };
+        // the report goes into the saved file (removed from the live page right after the capture)
+        try {
+            const d = cur.diag || {};
+            d.finish = out;
+            d.census = census();
+            d.ghost = cur.ghostRep || null;
+            d.mo = { emptied: cur.moA || 0, replaced: cur.moB || 0, late: cur.moLate || 0, lowBoxes: cur.moLow || 0, markedLow: cur.moV || 0, adopted: cur.pendAdopted || 0, pend: cur.pendLast || null, shownCopies: cur.shownCopies || 0 }; // + patch MhtFeedFill5 // + patch MhtFeedFill3 // patch MhtFeedFill2
+            d.when = new Date().toISOString();
+            out.census = d.census;
+            if (document.head) {
+                const m = document.createElement('meta');
+                m.setAttribute('name', 'save-as-mht-debug');
+                m.setAttribute('content', JSON.stringify(d));
+                m.setAttribute(INJ, '1');
+                document.head.appendChild(m);
+                cur.added.push(m);
+            }
+        } catch (e) { }
+        return out;
+    }
+    if (op === 'stop') { cur.stop(); return { stopped: true }; }
+    return null;
+}
+async function mhtVsRun(tabId, op) {
+    if (!MHT_VIRTUAL_SLOTS) return;
+    try {
+        const r = await chrome.scripting.executeScript({
+            target: { tabId: tabId },
+            world: 'MAIN',
+            func: mhtVsInPage,
+            args: [op, { minElements: MHT_VS_MIN_ELEMENTS, minSlotPx: MHT_VS_MIN_SLOT_PX, maxSlots: MHT_VS_MAX_SLOTS, maxNodes: MHT_VS_MAX_NODES, keepMs: MHT_VS_KEEP_MS }],
+        });
+        const res = r && r[0] && r[0].result;
+        if (res && (op === 'restore' || op === 'finish')) console.log('SaveAsMHT: virtual slots (' + op + '):', JSON.stringify(res));
+    } catch (e) {
+        console.warn('SaveAsMHT: virtual slots (' + op + ') failed', e);
+    }
+}
+async function mhtVsStart(tabId) { await mhtVsRun(tabId, 'start'); }
+async function mhtVsRestore(tabId) { await mhtVsRun(tabId, 'restore'); }
+async function mhtVsFinish(tabId) { await mhtVsRun(tabId, 'finish'); }
+async function mhtVsCleanup(tabId) { await mhtVsRun(tabId, 'stop'); }
+// === END MhtVirtualSlots ===
+// === MHT ghost slots (patch MhtGhostSlots) ===
+// Why the saved .mht had only the first posts and then an empty space: feeds such as Facebook groups keep a post in the DOM
+// only while it is near the screen. A post that was scrolled away is replaced by an EMPTY box (an inline min-height keeps its
+// place, often marked data-virtualized="true"). pageCapture saves the DOM, so every post that the site had already unmounted
+// before the capture started was saved as blank space.
+// What this patch does (works for any site, nothing is hard coded):
+//  1) finds GHOST SLOTS: empty boxes that keep a big inline height / min-height (or are marked data-virtualized="true"), and that
+//     are repeated (three or more of them, or a filled box of the same tag + class exists). Pages without such boxes cost one quick scan.
+//  2) the live page is covered by a picture of itself, the input lock stops putting the scroll position back, and every slot is
+//     brought into view with a real scroll (scrollIntoView, so the nested scroll boxes move too). The site mounts the post by itself.
+//  3) (patch MhtGhostSlots2) the site may mount the post into the same box OR throw the box away and put a NEW element at its
+//     place (Facebook does that: React mounts another component). The old version waited only for the old box, which never got
+//     filled: after four "misses" it gave up and every post stayed blank. Now the slot is followed by its PLACE in the tree
+//     (patch MhtVirtualSlots: chain of ancestors + child indexes), so the new element is found, waited for until it is quiet
+//     (and not busy: aria-busy / progressbar), and a deep copy of what the site rendered is kept. If a box is not mounted within
+//     half of the wait time, the scroll is nudged (1px down and back, a scroll event) once.
+//  4) the copies are handed over to patch MhtVirtualSlots, which writes them into the empty boxes (the current box at that place,
+//     even when the site swapped it again) right before the other preparations, and checks again right before the capture.
+//  5) every scroll box goes back to the exact position it had, the lock is switched on again, the picture is removed.
+//  6) (patch MhtSlotRecorder) when the first box is not mounted by the jump, the way to it is scrolled in small steps (like a
+//     user does) and, only for the diagnosis of that one box, the picture above the page is hidden for a moment (a site may count
+//     only what is really visible). The first boxes are traced; the report goes into the saved file (meta save-as-mht-debug).
+// The service worker console shows a line "SaveAsMHT: ghost slots: {...}" (slots / mounted / replaced / copied / missed).
+// Set MHT_GHOST_SLOTS to false to switch the patch off.
+const MHT_GHOST_SLOTS = true;
+const MHT_GS_MIN_SLOT_PX = 60;
+const MHT_GS_MIN_ELEMENTS = 6;
+const MHT_GS_MAX_SLOTS = 600;
+const MHT_GS_MAX_NODES = 250000;
+const MHT_GS_MAX_MS = 60000;
+const MHT_GS_WAIT_FIRST_MS = 3000;
+const MHT_GS_WAIT_MS = 1800;
+const MHT_GS_WAIT_WEAK_MS = 900;
+const MHT_GS_QUIET_MS = 250;
+const MHT_GS_KEEP_MS = 300000;
+// Runs inside the page (MAIN world, the same world as patch MhtVirtualSlots). mode: 'detect' | 'run'
+async function mhtGhostSlotsInPage(opts) {
+    const W = window;
+    const INJ = 'data-save-as-mht-injected';
+    const sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+    const skipTag = { SCRIPT: 1, STYLE: 1, LINK: 1, META: 1, TITLE: 1, BASE: 1, HEAD: 1, TEMPLATE: 1, NOSCRIPT: 1 };
+    const ours = function (n) {
+        return n.nodeType === 1 && (n.hasAttribute(INJ) || n.hasAttribute('data-save-as-mht-sr') || (!!n.id && String(n.id).indexOf('__save_as_mht') === 0));
+    };
+    const se = document.scrollingElement || document.documentElement;
+    const inlinePx = function (el, prop) {
+        const m = new RegExp('(?:^|;)\\s*' + prop + '\\s*:\\s*([\\d.]+)px', 'i').exec(el.getAttribute('style') || '');
+        return m ? parseFloat(m[1]) : 0;
+    };
+    // shows nothing: no text and no children, or only a few small HIDDEN children (Facebook leaves a small hidden element
+    // in the box of a post that was scrolled away; patch MhtSlotSentinel)
+    const quietKid = function (c) {
+        return !!skipTag[c.tagName] || c.hasAttribute('hidden') || /(?:^|;)\s*display\s*:\s*none/i.test(c.getAttribute('style') || '');
+    };
+    const isEmpty = function (el) {
+        if (el.childElementCount === 0) return (el.textContent || '').trim() === '';
+        let n = 0;
+        for (let c = el.firstElementChild; c; c = c.nextElementSibling) {
+            if (ours(c) || !quietKid(c)) return false;
+            n += 1 + c.getElementsByTagName('*').length;
+            if (n >= 12) return false;
+        }
+        for (let t = el.firstChild; t; t = t.nextSibling) if (t.nodeType === 3 && t.nodeValue.trim()) return false;
+        return true;
+    };
+    const slotHeight = function (el) {
+        return Math.max(inlinePx(el, 'min-height'), inlinePx(el, 'height'), el.offsetHeight || 0);
+    };
+    const sigOf = function (el) { return el.tagName + '|' + (el.getAttribute('class') || ''); };
+    // 1) the ghost slots, in document order
+    let listDiag = null; // patch MhtFeedFill2: what the list of posts looked like (goes into the report)
+    const findSlots = function () {
+        const found = [];
+        const seen = new Set();
+        // (patch MhtFeedFill) pictures, svg and form fields are never placeholder boxes
+        const notBox = function (el) {
+            return el.namespaceURI !== 'http://www.w3.org/1999/xhtml' || /^(?:IMG|PICTURE|SOURCE|VIDEO|AUDIO|CANVAS|IFRAME|OBJECT|EMBED|INPUT|TEXTAREA|SELECT|BUTTON|BR|HR)$/.test(el.tagName);
+        };
+        const strongList = document.querySelectorAll('[data-virtualized="true"],[data-virtual="true"]');
+        for (let i = 0; i < strongList.length && found.length < opts.maxSlots; i++) {
+            const el = strongList[i];
+            if (skipTag[el.tagName] || ours(el) || notBox(el) || !isEmpty(el) || !el.getClientRects().length) continue;
+            if (slotHeight(el) < opts.minPx) continue;
+            seen.add(el);
+            found.push({ el: el, strong: true });
+        }
+        // (patch MhtFeedFill) the boxes the site shows right now (where the user stopped scrolling) are copied too: the site
+        // empties them while this pass jumps through the page, and they would stay empty in the saved file
+        const liveList = document.querySelectorAll('[data-virtualized="false"],[data-virtual="false"]');
+        for (let i = 0; i < liveList.length && found.length < opts.maxSlots; i++) {
+            const el = liveList[i];
+            if (seen.has(el) || skipTag[el.tagName] || ours(el) || notBox(el) || isEmpty(el) || !el.getClientRects().length) continue;
+            if (el.getElementsByTagName('*').length < opts.minElements) continue;
+            seen.add(el);
+            found.push({ el: el, strong: true, live: true });
+        }
+        // (patch MhtFeedFill2) items of the same list that have no mark at all (posts the site never unloaded, e.g. the last
+        // ones before the place the user stopped): found by the shape of the list, copied before the first jump
+        const strongEmpty = found.filter(function (f) { return f.strong && !f.live; });
+        const pathFrom = function (top, el) {
+            const p = [];
+            for (let n = el; n && n !== top; n = n.parentElement) p.unshift(Array.prototype.indexOf.call(n.parentElement.children, n));
+            return p;
+        };
+        const follow = function (top, p) {
+            let n = top;
+            for (let i = 0; i < p.length && n; i++) n = n.children[p[i]] || null;
+            return n;
+        };
+        listDiag = [];
+        for (let d = 1; d <= 8 && strongEmpty.length >= 2 && !listDiag.length; d++) {
+            const byList = new Map();
+            strongEmpty.forEach(function (f) {
+                let a = f.el;
+                for (let k = 0; k < d && a; k++) a = a.parentElement;
+                if (!a || !a.parentElement || a === document.body || a === document.documentElement) return;
+                const L = a.parentElement;
+                if (!byList.has(L)) byList.set(L, new Map());
+                const m = byList.get(L);
+                if (!m.has(a)) m.set(a, f.el);
+            });
+            byList.forEach(function (items, L) {
+                if (items.size < 2) return;
+                const shapes = new Map();
+                items.forEach(function (el, a) { shapes.set(pathFrom(a, el).join('/'), el.tagName); });
+                // e = empty box, l = shown box with a mark, t = shown box without a mark (copied now), . = something else
+                const dg = { depth: d, items: L.children.length, slots: items.size, twins: 0, shapes: shapes.size, marks: '' };
+                for (let c = L.firstElementChild; c; c = c.nextElementSibling) {
+                    let mark = items.has(c) ? 'e' : '.';
+                    if (!items.has(c) && !ours(c) && !skipTag[c.tagName]) {
+                        shapes.forEach(function (tag, ps) {
+                            if (mark !== '.') return;
+                            const n = follow(c, ps ? ps.split('/').map(Number) : []);
+                            if (!n || n.tagName !== tag) return;
+                            if (seen.has(n)) { mark = 'l'; return; }
+                            if (ours(n) || notBox(n) || isEmpty(n) || n.getAttribute('data-virtualized') === 'true' || n.getAttribute('data-virtual') === 'true') return;
+                            if (n.getElementsByTagName('*').length < opts.minElements || !n.getClientRects().length) return;
+                            if (n.querySelector('[data-virtualized="true"],[data-virtual="true"]')) return;
+                            seen.add(n);
+                            found.push({ el: n, strong: true, live: true, twin: true });
+                            dg.twins++;
+                            mark = 't';
+                        });
+                    }
+                    if (dg.marks.length < 300) dg.marks += mark;
+                }
+                listDiag.push(dg);
+            });
+        }
+        const weak = [];
+        const groups = new Map();
+        const cand = document.querySelectorAll('[style*="height"]');
+        for (let i = 0; i < cand.length && i < 20000; i++) {
+            const el = cand[i];
+            if (seen.has(el) || skipTag[el.tagName] || notBox(el) || !isEmpty(el)) continue;
+            if (Math.max(inlinePx(el, 'min-height'), inlinePx(el, 'height')) < opts.minPx) continue;
+            if (ours(el) || !el.getClientRects().length) continue;
+            const k = sigOf(el);
+            groups.set(k, (groups.get(k) || 0) + 1);
+            weak.push(el);
+        }
+        const filledTwin = new Map();
+        const hasFilledTwin = function (el) {
+            const k = sigOf(el);
+            if (filledTwin.has(k)) return filledTwin.get(k);
+            let ok = false;
+            const cls = (el.getAttribute('class') || '').trim();
+            if (cls) {
+                const twins = document.getElementsByClassName(cls);
+                for (let i = 0; i < twins.length && i < 400; i++) {
+                    const t = twins[i];
+                    if (t !== el && t.tagName === el.tagName && t.childElementCount > 0 && t.offsetHeight > 0) { ok = true; break; }
+                }
+            }
+            filledTwin.set(k, ok);
+            return ok;
+        };
+        for (let i = 0; i < weak.length && found.length < opts.maxSlots; i++) {
+            const el = weak[i];
+            if ((groups.get(sigOf(el)) || 0) >= 3 || hasFilledTwin(el)) found.push({ el: el, strong: false });
+        }
+        // (patch MhtFeedFill) the boxes marked by the site first, then the others (each group in the order of the page)
+        found.sort(function (a, b) {
+            if (a.strong !== b.strong) return a.strong ? -1 : 1;
+            return (a.el.compareDocumentPosition(b.el) & 4) ? -1 : 1;
+        });
+        return found;
+    };
+    if (opts.mode === 'detect') {
+        const f = findSlots().filter(function (x) { return !x.live; }); // patch MhtFeedFill
+        return { n: f.length, strong: f.filter(function (x) { return x.strong; }).length };
+    }
+    const rep = { v: 4, live: 0, slots: 0, strong: 0, tried: 0, mounted: 0, replaced: 0, nudged: 0, copied: 0, nodes: 0, missed: 0, step: '', overlayTest: '', skipped: '', ms: 0, trace: [] };
+    const vs = W.__saveAsMhtVs;
+    if (!vs || vs.done || !vs.map || !vs.put || !vs.locOf || !vs.resolve) { rep.skipped = 'no virtual slots store'; return rep; }
+    vs.ghostRep = rep;
+    // patch MhtVirtualSlots stops itself after a while: this pass needs more time
+    try { clearTimeout(vs.timer); vs.timer = setTimeout(vs.stop, opts.keepMs); } catch (e) { }
+    const slots = findSlots();
+    rep.slots = slots.length;
+    rep.strong = slots.filter(function (x) { return x.strong; }).length;
+    rep.lists = listDiag; // patch MhtFeedFill2
+    if (!slots.length) return rep;
+    slots.forEach(function (s) { s.loc = vs.locOf(s.el); s.sig = sigOf(s.el); });
+    // the scroll positions to put back
+    const origin = new Map();
+    const remember = function (el) {
+        if (!origin.has(se)) origin.set(se, { x: W.scrollX || 0, y: W.scrollY || se.scrollTop || 0 });
+        if (!el || !el.isConnected) return;
+        for (let p = el.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+            if (!origin.has(p) && (p.scrollTop || p.scrollLeft || p.scrollHeight > p.clientHeight + 4)) origin.set(p, { x: p.scrollLeft, y: p.scrollTop });
+        }
+    };
+    const putBack = function () {
+        origin.forEach(function (o, el) {
+            try {
+                if (el === se) {
+                    try { W.scrollTo({ left: o.x, top: o.y, behavior: 'instant' }); } catch (e1) { W.scrollTo(o.x, o.y); }
+                } else {
+                    el.scrollTop = o.y;
+                    el.scrollLeft = o.x;
+                }
+            } catch (e) { }
+        });
+    };
+    const bring = function (el) {
+        if (!el || !el.isConnected) return;
+        try { el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }); }
+        catch (e) { try { el.scrollIntoView(true); } catch (e2) { } }
+    };
+    const nudge = function () {
+        rep.nudged++;
+        try { W.scrollBy(0, 1); W.scrollBy(0, -1); } catch (e) { }
+        try { W.dispatchEvent(new Event('scroll')); } catch (e) { }
+        try { document.dispatchEvent(new Event('scroll')); } catch (e) { }
+    };
+    const anchorOf = function (s) {
+        const a = s.loc && s.loc.chain && s.loc.chain[0];
+        return a && a.isConnected ? a : null;
+    };
+    // the element at the place of the slot now: the slot itself, or the element the site put there instead of it
+    const current = function (s) {
+        if (s.el.isConnected) return s.el;
+        return vs.resolve(s.loc);
+    };
+    const filled = function (n) {
+        return !!n && n.isConnected && !isEmpty(n) && n.getElementsByTagName('*').length >= opts.minElements - 1;
+    };
+    const busy = function (n) {
+        try { return !!(n && n.querySelector('[aria-busy="true"],[role="progressbar"]')); } catch (e) { return false; }
+    };
+    const waitFilled = async function (s, ms) {
+        const t1 = Date.now();
+        let nudged = false;
+        for (;;) {
+            const n = current(s);
+            if (filled(n)) return n;
+            const spent = Date.now() - t1;
+            if (spent >= ms) return null;
+            if (!nudged && spent >= ms / 2) {
+                nudged = true;
+                bring(n || anchorOf(s));
+                nudge();
+            }
+            await sleep(50);
+        }
+    };
+    const waitQuiet = function (el, quietMs, maxMs) {
+        return new Promise(function (resolve) {
+            let last = Date.now();
+            const t1 = last;
+            let mo = null;
+            try {
+                mo = new MutationObserver(function () { last = Date.now(); });
+                mo.observe(el, { childList: true, subtree: true, attributes: true, characterData: true });
+            } catch (e) { }
+            const iv = setInterval(function () {
+                const n = Date.now();
+                if (n - last >= quietMs || n - t1 >= maxMs) {
+                    clearInterval(iv);
+                    try { if (mo) mo.disconnect(); } catch (e) { }
+                    resolve();
+                }
+            }, 40);
+        });
+    };
+    // hand the copy over to patch MhtVirtualSlots (key = the slot, its place is kept with it)
+    const harvest = function (s, n) {
+        if (!filled(n)) return false;
+        const nodes = [];
+        let cnt = 0;
+        if (n === s.el || sigOf(n) === s.sig) {
+            for (let c = n.firstElementChild; c; c = c.nextElementSibling) {
+                if (skipTag[c.tagName] || ours(c)) continue;
+                nodes.push(c.cloneNode(true));
+                cnt += 1 + c.getElementsByTagName('*').length;
+            }
+        } else {
+            nodes.push(n.cloneNode(true));
+            cnt = 1 + n.getElementsByTagName('*').length;
+        }
+        if (!nodes.length || cnt < opts.minElements) return false;
+        if (n !== s.el) rep.replaced++;
+        try { vs.seen.add(n); } catch (e) { }
+        if (!vs.put(s.el, nodes, cnt, s.loc)) return false;
+        rep.copied++;
+        rep.nodes += cnt;
+        return true;
+    };
+    const describe = function (n) {
+        if (!n) return 'none';
+        return n.tagName.toLowerCase() + (n.isConnected ? '' : '(detached)') + ' kids=' + n.childElementCount + ' els=' + n.getElementsByTagName('*').length +
+            ' v=' + (n.getAttribute('data-virtualized') || '-') + ' h=' + Math.round(slotHeight(n));
+    };
+    const trace = function (i, s, n, what) {
+        if (rep.trace.length >= 6) return;
+        const a = anchorOf(s);
+        let top = null;
+        try { if (a) top = Math.round(a.getBoundingClientRect().top); } catch (e) { }
+        rep.trace.push({ i: i, what: what, slotConnected: s.el.isConnected, now: describe(n), y: Math.round(W.scrollY || 0), anchorTop: top, vh: W.innerHeight });
+    };
+    // scrolls to the element in small steps (like a user does), every step gets its scroll event and a frame
+    const stepTo = async function (el) {
+        if (!el || !el.isConnected) return;
+        const target = function () { const r = el.getBoundingClientRect(); return (W.scrollY || 0) + r.top - W.innerHeight / 2 + r.height / 2; };
+        const step = Math.max(200, Math.round(W.innerHeight * 0.6));
+        for (let k = 0; k < 400; k++) {
+            const d = target() - (W.scrollY || 0);
+            if (Math.abs(d) < 8) break;
+            W.scrollBy(0, Math.sign(d) * Math.min(step, Math.abs(d)));
+            await new Promise(function (r) { requestAnimationFrame(function () { r(); }); });
+            await sleep(40);
+        }
+        try { W.dispatchEvent(new Event('scrollend')); } catch (e) { }
+    };
+    // (patch MhtFeedFill) the boxes shown now are copied before the first jump
+    slots.forEach(function (s) {
+        if (!s.live) return;
+        const n = current(s);
+        if (filled(n) && harvest(s, n)) { s.pre = true; rep.live++; }
+    });
+    const shot = document.getElementById('__save_as_mht_shot__');
+    const t0 = Date.now();
+    let deadStreak = 0;
+    // (patch MhtFeedFill) misses are counted for each kind of box: boxes that cannot be mounted do not stop the others
+    const skipKind = {};
+    const deadKind = { S: 0, W: 0 };
+    const mountedKind = { S: 0, W: 0 };
+    let stepMode = false;
+    try {
+        for (let i = 0; i < slots.length; i++) {
+            if (Date.now() - t0 > opts.maxMs) { rep.skipped = 'time is over'; break; }
+            const s = slots[i];
+            if (s.pre || skipKind[s.strong ? 'S' : 'W']) continue;
+            let n = current(s);
+            const anchor = anchorOf(s);
+            if (!n && !anchor) continue;
+            if (!filled(n)) {
+                rep.tried++;
+                remember(n || anchor);
+                if (stepMode) await stepTo(n || anchor); else bring(n || anchor);
+                const ms = s.strong ? (rep.mounted === 0 ? opts.waitFirstMs : opts.waitMs) : (rep.mounted === 0 ? opts.waitMs : opts.waitWeakMs); // patch MhtLinksFix2
+                n = await waitFilled(s, ms);
+                trace(i, s, n || current(s), 'jump');
+                if (!n && s.strong && rep.mounted === 0 && !rep.step) {
+                    // the jump did not mount it: scroll there in small steps
+                    try { W.scrollBy(0, -Math.round(W.innerHeight * 2)); } catch (e) { }
+                    await sleep(150);
+                    await stepTo(current(s) || anchorOf(s));
+                    n = await waitFilled(s, opts.waitMs);
+                    rep.step = n ? 'mounts' : 'no';
+                    trace(i, s, n || current(s), 'steps');
+                    if (n) stepMode = true;
+                }
+                if (!n) {
+                    rep.missed++;
+                    const kd = s.strong ? 'S' : 'W';
+                    if (!mountedKind[kd] && ++deadKind[kd] >= (s.strong ? 4 : 3)) {
+                        skipKind[kd] = true;
+                        rep.skipped = (rep.skipped ? rep.skipped + '; ' : '') + (s.strong ? 'marked' : 'other') + ' boxes are not mounted by scrolling';
+                    }
+                    continue;
+                }
+                rep.mounted++;
+                mountedKind[s.strong ? 'S' : 'W']++;
+            }
+            const watch = anchorOf(s) || n;
+            await waitQuiet(watch, opts.quietMs, 1200);
+            n = current(s);
+            if (busy(n)) { await waitQuiet(anchorOf(s) || n, opts.quietMs * 2, 1500); n = current(s); }
+            if (!harvest(s, n)) trace(i, s, n, 'not copied');
+        }
+    } finally {
+        // 5) everything goes back to where it was
+        putBack();
+        await sleep(120);
+        putBack();
+        await sleep(250);
+    }
+    rep.ms = Date.now() - t0;
+    return rep;
+}
+async function mhtGhostSlotsRun(tabId, mode) {
+    const r = await chrome.scripting.executeScript({
+        target: { tabId: tabId },
+        world: 'MAIN',
+        func: mhtGhostSlotsInPage,
+        args: [{
+            mode: mode, minPx: MHT_GS_MIN_SLOT_PX, minElements: MHT_GS_MIN_ELEMENTS, maxSlots: MHT_GS_MAX_SLOTS, maxNodes: MHT_GS_MAX_NODES,
+            maxMs: MHT_GS_MAX_MS, waitFirstMs: MHT_GS_WAIT_FIRST_MS, waitMs: MHT_GS_WAIT_MS, waitWeakMs: MHT_GS_WAIT_WEAK_MS, quietMs: MHT_GS_QUIET_MS, keepMs: MHT_GS_KEEP_MS
+        }],
+    });
+    return r && r[0] && r[0].result;
+}
+async function mhtGhostSlots(tabId) {
+    if (!MHT_GHOST_SLOTS || !MHT_VIRTUAL_SLOTS) return;
+    let overlayOn = false;
+    let unlocked = false;
+    try {
+        const det = await mhtGhostSlotsRun(tabId, 'detect');
+        console.log('SaveAsMHT: ghost slots (detect):', JSON.stringify(det));
+        if (!det || !det.n) return;
+        let shot = '';
+        try {
+            const tab = await chrome.tabs.get(tabId);
+            shot = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 70 });
+        } catch (e) { shot = ''; }
+        if (shot) {
+            try {
+                const o = await chrome.scripting.executeScript({ target: { tabId: tabId }, func: mhtShotOverlayInPage, args: [shot, true] });
+                overlayOn = !!(o && o[0] && o[0].result);
+            } catch (e) { overlayOn = false; }
+        }
+        // the input lock puts the scroll position back: it must let this pass scroll
+        await mhtInputLock(tabId, 'scrollOff');
+        unlocked = true;
+        const res = await mhtGhostSlotsRun(tabId, 'run');
+        console.log('SaveAsMHT: ghost slots:', JSON.stringify(res));
+    } catch (e) {
+        console.warn('SaveAsMHT: ghost slots failed', e);
+    } finally {
+        if (unlocked) { try { await mhtInputLock(tabId, 'on'); } catch (e) { } }
+        if (overlayOn) {
+            try { await chrome.scripting.executeScript({ target: { tabId: tabId }, func: mhtShotOverlayInPage, args: ['', false] }); } catch (e) { }
+        }
+    }
+}
+// === END MhtGhostSlots ===
 // === MHT trim tail (patch MhtTrimTail) ===
 // Feeds with a virtual list (the Instagram home feed, many infinite lists) keep a big inline padding-bottom / height
 // that stands for the rows that are not loaded. When the capture mounted everything that the site has in memory,
@@ -1660,16 +2733,23 @@ chrome.tabs.query({}).then(function (tabs) {
     });
 });
 async function setPopup(tabId, url) {
-    if (!/^file:\/\/\/.*\.mht(ml)?$/i.test(url)) {
-        return;
+    if (!/^file:\/\/\/.*\.mht(ml)?$/i.test(url)) return;
+    let allowed = false;
+    try {
+        allowed = typeof chrome.extension.isAllowedFileSchemeAccess === 'function'
+            && await chrome.extension.isAllowedFileSchemeAccess();
+    } catch (e) {
+        console.warn('SaveAsMHT: could not check file URL access', e);
     }
-    const { text, popup } = (await chrome.permissions.contains({ origins: ['file:///*'] }))
-        ? { text: '🛈', popup: 'mht-info.html' }
-        : { text: '⚠', popup: 'file-permission.html' };
-    chrome.action.setBadgeText({ tabId, text });
-    chrome.action.setPopup({ tabId, popup });
+    const text = allowed ? '🛈' : '⚠';
+    const popup = allowed ? 'mht-info.html' : 'file-permission.html';
+    try {
+        await chrome.action.setBadgeText({ tabId, text });
+        await chrome.action.setPopup({ tabId, popup });
+    } catch (e) {
+        console.warn('SaveAsMHT: could not set MHT info popup', e);
+    }
 }
-
 // === MHT session cookies (patch MhtSessionCookies) ===
 const MHT_COOKIES_LOCATION = 'urn:saveasmht:cookies';
 function mhtUtf8ToB64(str) {
