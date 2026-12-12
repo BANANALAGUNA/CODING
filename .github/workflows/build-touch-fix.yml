@@ -41,7 +41,7 @@ jobs:
 
           helper = Path("work/decoded/smali/b3/j.smali")
           text = helper.read_text(encoding="utf-8")
-          pattern = r"(?ms)^\\.method public static a\\(\\)I\\n.*?^\\.end method"
+          pattern = r"(?ms)^\.method public static a\(\)I\n.*?^\.end method"
           replacement = """.method public static a()I
               .locals 2
 
@@ -65,13 +65,13 @@ jobs:
 
           service = Path("work/decoded/smali/com/eyefilter/nightmode/bluelightfilter/service/FilterService.smali")
           text = service.read_text(encoding="utf-8")
-          anchor = ":goto_3\\n    new-instance v9, Landroid/view/WindowManager$LayoutParams;"
+          anchor = ":goto_3\n    new-instance v9, Landroid/view/WindowManager$LayoutParams;"
           if text.count(anchor) != 1:
               raise SystemExit(f"Expected one LayoutParams construction point, found {text.count(anchor)}")
           text = text.replace(
               anchor,
-              ":goto_3\\n    # Keep the filter visual-only: no touch, focus, or touch-modal interception.\\n"
-              "    or-int/lit8 v17, v17, 0x38\\n\\n"
+              ":goto_3\n    # Keep the filter visual-only: no touch, focus, or touch-modal interception.\n"
+              "    or-int/lit8 v17, v17, 0x38\n\n"
               "    new-instance v9, Landroid/view/WindowManager$LayoutParams;",
               1,
           )
