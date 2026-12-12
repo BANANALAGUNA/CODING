@@ -1,4 +1,4 @@
-name: Inspect Blue-black-splash APK
+name: Build touch-compatible Blue-black-splash APK
 
 on:
   push:
@@ -8,10 +8,10 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  inspect:
+  patch-and-build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,43 +21,151 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Decode APK and inspect bytecode
+      - name: Decode original APK
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p inspect
-          curl -fsSL https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar -o inspect/apktool.jar
-          curl -fsSL https://github.com/skylot/jadx/releases/download/v1.5.1/jadx-1.5.1.zip -o inspect/jadx.zip
-          unzip -q inspect/jadx.zip -d inspect/jadx-bin
-          java -jar inspect/apktool.jar d -f Blue-black-splash.apk -o inspect/decoded > inspect/apktool.log 2>&1
-          inspect/jadx-bin/bin/jadx -d inspect/jadx-src Blue-black-splash.apk > inspect/jadx.log 2>&1 || true
-          {
-            echo "## APK metadata"
-            ls -lh Blue-black-splash.apk
-            grep -E 'package=|uses-sdk|uses-permission|service|activity|receiver|provider' inspect/decoded/AndroidManifest.xml || true
-            echo
-            echo "## Overlay / window implementation references"
-            grep -RniE 'TYPE_APPLICATION_OVERLAY|TYPE_PHONE|TYPE_SYSTEM_ALERT|FLAG_NOT_TOUCHABLE|FLAG_NOT_FOCUSABLE|FLAG_NOT_TOUCH_MODAL|SYSTEM_ALERT_WINDOW|addView\(|LayoutParams|WindowManager|setAlpha|alpha|obscured|AccessibilityService' inspect/jadx-src inspect/decoded/smali* 2>/dev/null | head -n 400 || true
-            echo
-            echo "## Decompiled source file list"
-            find inspect/jadx-src -type f | head -n 300 || true
-            echo
-            echo "## APKTool log"
-            tail -n 80 inspect/apktool.log || true
-            echo
-            echo "## JADX log"
-            tail -n 80 inspect/jadx.log || true
-          } > inspect/report.txt
-          cat inspect/report.txt >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p work dist
+          curl -fsSL https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar -o work/apktool.jar
+          java -jar work/apktool.jar d -f Blue-black-splash.apk -o work/decoded > work/apktool-decode.log 2>&1
+          test -f work/decoded/smali/com/eyefilter/nightmode/bluelightfilter/service/FilterService.smali
+
+      - name: Patch accessibility overlay handling
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("work/decoded/smali/com/eyefilter/nightmode/bluelightfilter/service/FilterService.smali")
+          source = path.read_text(encoding="utf-8")
+          start = source.index(".method public onAccessibilityEvent(Landroid/view/accessibility/AccessibilityEvent;)V")
+          end = source.index(".end method", start) + len(".end method")
+
+          replacement = """.method public onAccessibilityEvent(Landroid/view/accessibility/AccessibilityEvent;)V
+              .locals 4
+
+              if-eqz p1, :return_event
+              invoke-virtual {p1}, Landroid/view/accessibility/AccessibilityEvent;->getEventType()I
+              move-result v0
+              const/16 v1, 0x20
+              if-ne v0, v1, :return_event
+
+              invoke-virtual {p1}, Landroid/view/accessibility/AccessibilityEvent;->getPackageName()Ljava/lang/CharSequence;
+              move-result-object v0
+
+              const-string v1, "com.android.vending"
+              invoke-static {v1, v0}, Landroid/text/TextUtils;->equals(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Z
+              move-result v2
+              if-nez v2, :hide_overlay
+
+              const-string v1, "com.android.settings"
+              invoke-static {v1, v0}, Landroid/text/TextUtils;->equals(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Z
+              move-result v2
+              if-nez v2, :hide_overlay
+
+              const-string v1, "com.google.android.permissioncontroller"
+              invoke-static {v1, v0}, Landroid/text/TextUtils;->equals(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Z
+              move-result v2
+              if-nez v2, :hide_overlay
+
+              const-string v1, "com.android.permissioncontroller"
+              invoke-static {v1, v0}, Landroid/text/TextUtils;->equals(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Z
+              move-result v2
+              if-nez v2, :hide_overlay
+
+              const-string v1, "com.google.android.packageinstaller"
+              invoke-static {v1, v0}, Landroid/text/TextUtils;->equals(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Z
+              move-result v2
+              if-nez v2, :hide_overlay
+
+              const-string v1, "com.android.packageinstaller"
+              invoke-static {v1, v0}, Landroid/text/TextUtils;->equals(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Z
+              move-result v2
+              if-nez v2, :hide_overlay
+
+              goto :restore_overlay
+
+          :hide_overlay
+              iget-object v0, p0, Lcom/eyefilter/nightmode/bluelightfilter/service/FilterService;->s:Ly2/c;
+              if-eqz v0, :return_event
+              invoke-virtual {v0}, Landroid/view/View;->getParent()Landroid/view/ViewParent;
+              move-result-object v0
+              if-eqz v0, :return_event
+              invoke-virtual {p0}, Lcom/eyefilter/nightmode/bluelightfilter/service/FilterService;->j()V
+              goto :return_event
+
+          :restore_overlay
+              const-string v0, "filter_on"
+              const/4 v1, 0x0
+              invoke-static {p0, v0, v1}, Lu2/c;->a(Landroid/content/Context;Ljava/lang/String;Z)Z
+              move-result v1
+              if-eqz v1, :return_event
+
+              const-string v0, "filter_pause"
+              const/4 v1, 0x0
+              invoke-static {p0, v0, v1}, Lu2/c;->a(Landroid/content/Context;Ljava/lang/String;Z)Z
+              move-result v1
+              if-nez v1, :return_event
+
+              iget-object v0, p0, Lcom/eyefilter/nightmode/bluelightfilter/service/FilterService;->s:Ly2/c;
+              if-eqz v0, :return_event
+              invoke-virtual {v0}, Landroid/view/View;->getParent()Landroid/view/ViewParent;
+              move-result-object v0
+              if-nez v0, :return_event
+              invoke-virtual {p0}, Lcom/eyefilter/nightmode/bluelightfilter/service/FilterService;->k()V
+
+          :return_event
+              return-void
+          .end method"""
+
+          source = source[:start] + replacement + source[end:]
+          path.write_text(source, encoding="utf-8")
+          print("Patched onAccessibilityEvent: hide filter on protected app windows; restore it on exit.")
+          PY
+          grep -A85 '^.method public onAccessibilityEvent' work/decoded/smali/com/eyefilter/nightmode/bluelightfilter/service/FilterService.smali
+
+      - name: Rebuild patched APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          java -jar work/apktool.jar b work/decoded -o dist/Blue-black-splash-fixed-unsigned.apk
+          test -s dist/Blue-black-splash-fixed-unsigned.apk
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Align, sign and verify APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager --install "build-tools;35.0.0"
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          PASS="temporary-overlay-fix-key"
+          keytool -genkeypair -v -keystore work/overlay-fix.jks -storepass "$PASS" -keypass "$PASS" -alias overlayfix -dname "CN=Blue-black-splash overlay compatibility patch" -keyalg RSA -keysize 2048 -validity 10000
+          "$BT/zipalign" -f -v 4 dist/Blue-black-splash-fixed-unsigned.apk dist/Blue-black-splash-fixed-aligned.apk
+          "$BT/apksigner" sign --ks work/overlay-fix.jks --ks-key-alias overlayfix --ks-pass "pass:$PASS" --key-pass "pass:$PASS" --out dist/Blue-black-splash-fixed.apk dist/Blue-black-splash-fixed-aligned.apk
+          "$BT/apksigner" verify --verbose --print-certs dist/Blue-black-splash-fixed.apk | tee dist/signature-verification.txt
+          test -s dist/Blue-black-splash-fixed.apk
+          cp dist/Blue-black-splash-fixed.apk Blue-black-splash-fixed.apk
+          sha256sum Blue-black-splash.apk Blue-black-splash-fixed.apk | tee dist/sha256.txt
+
+      - name: Commit fixed APK to repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Blue-black-splash-fixed.apk
+          git commit -m "Add touch-compatible Blue-black-splash APK"
+          git push origin HEAD:main
 
       - uses: actions/upload-artifact@v4
         with:
-          name: blue-black-splash-inspection
+          name: blue-black-splash-fixed-apk
           path: |
-            inspect/report.txt
-            inspect/decoded/AndroidManifest.xml
-            inspect/decoded/res/
-            inspect/decoded/smali*/
-            inspect/jadx-src/
-          if-no-files-found: warn
-          retention-days: 3
+            Blue-black-splash-fixed.apk
+            dist/signature-verification.txt
+            dist/sha256.txt
+          retention-days: 7
