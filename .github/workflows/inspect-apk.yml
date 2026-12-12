@@ -1,0 +1,63 @@
+name: Inspect Blue-black-splash APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/inspect-apk.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Decode APK and inspect bytecode
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p inspect
+          curl -fsSL https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar -o inspect/apktool.jar
+          curl -fsSL https://github.com/skylot/jadx/releases/download/v1.5.1/jadx-1.5.1.zip -o inspect/jadx.zip
+          unzip -q inspect/jadx.zip -d inspect/jadx-bin
+          java -jar inspect/apktool.jar d -f Blue-black-splash.apk -o inspect/decoded > inspect/apktool.log 2>&1
+          inspect/jadx-bin/bin/jadx -d inspect/jadx-src Blue-black-splash.apk > inspect/jadx.log 2>&1 || true
+          {
+            echo "## APK metadata"
+            ls -lh Blue-black-splash.apk
+            grep -E 'package=|uses-sdk|uses-permission|service|activity|receiver|provider' inspect/decoded/AndroidManifest.xml || true
+            echo
+            echo "## Overlay / window implementation references"
+            grep -RniE 'TYPE_APPLICATION_OVERLAY|TYPE_PHONE|TYPE_SYSTEM_ALERT|FLAG_NOT_TOUCHABLE|FLAG_NOT_FOCUSABLE|FLAG_NOT_TOUCH_MODAL|SYSTEM_ALERT_WINDOW|addView\(|LayoutParams|WindowManager|setAlpha|alpha|obscured|AccessibilityService' inspect/jadx-src inspect/decoded/smali* 2>/dev/null | head -n 400 || true
+            echo
+            echo "## Decompiled source file list"
+            find inspect/jadx-src -type f | head -n 300 || true
+            echo
+            echo "## APKTool log"
+            tail -n 80 inspect/apktool.log || true
+            echo
+            echo "## JADX log"
+            tail -n 80 inspect/jadx.log || true
+          } > inspect/report.txt
+          cat inspect/report.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blue-black-splash-inspection
+          path: |
+            inspect/report.txt
+            inspect/decoded/AndroidManifest.xml
+            inspect/decoded/res/
+            inspect/decoded/smali*/
+            inspect/jadx-src/
+          if-no-files-found: warn
+          retention-days: 3
