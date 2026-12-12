@@ -132,7 +132,16 @@ jobs:
           java -jar work/apktool.jar b work/decoded -o dist/Blue-black-splash-fixed-unsigned.apk
           test -s dist/Blue-black-splash-fixed-unsigned.apk
 
-      - uses: android-actions/setup-android@v3
+      - name: Prepare Android build-tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="/usr/local/lib/android/sdk"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMANAGER"
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install "build-tools;35.0.0"
 
       - name: Align, sign and verify APK
         shell: bash
