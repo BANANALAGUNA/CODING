@@ -1,0 +1,95 @@
+name: Build touch-fixed APK
+on:
+  push:
+    branches: [touchfix-release]
+    paths: [.github/workflows/build-accessibility-overlay.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Prepare Android tools
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME=/usr/local/lib/android/sdk
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          SDK="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          set +o pipefail
+          yes | "$SDK" --sdk_root="$ANDROID_HOME" --licenses >/dev/null 2>&1 || true
+          set -o pipefail
+          "$SDK" --sdk_root="$ANDROID_HOME" --install "build-tools;35.0.0"
+          sudo apt-get update
+          sudo apt-get install -y apktool
+      - name: Patch exact API 26-30 return value
+        run: |
+          set -euo pipefail
+          apktool d -f Blue-black-splash.apk -o decoded
+          python3 <<'PY'
+          from pathlib import Path
+          p = Path("decoded/smali/b3/j.smali")
+          s = p.read_text()
+          a = s.index(".method public static a()I")
+          b = s.index(".end method", a)
+          method = s[a:b]
+          old = "    const/16 v0, 0x7f6"
+          if method.count(old) != 1:
+              raise SystemExit("Expected exactly one API 26-30 application-overlay value")
+          if "    const/16 v0, 0x7f0" not in method or "    const/16 v0, 0x7d3" not in method:
+              raise SystemExit("Unexpected original API compatibility branches")
+          method = method.replace(old, "    const/16 v0, 0x7f0", 1)
+          p.write_text(s[:a] + method + s[b:])
+          m = Path("decoded/AndroidManifest.xml").read_text()
+          if "BIND_ACCESSIBILITY_SERVICE" not in m or "BlueBlackLaunchTheme2026" not in m:
+              raise SystemExit("Accessibility service or dark splash theme is missing")
+          print("Only API 26-30 window type changed from 0x7f6 to 0x7f0.")
+          PY
+      - name: Rebuild and sign
+        run: |
+          set -euo pipefail
+          apktool b decoded -o unsigned.apk
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          PASS="$(openssl rand -hex 16)"
+          keytool -genkeypair -noprompt -keystore temp.jks -storepass "$PASS" -keypass "$PASS" -alias filter -dname "CN=Blue Light Filter" -keyalg RSA -keysize 2048 -validity 10000
+          "$BT/zipalign" -f -p 4 unsigned.apk aligned.apk
+          "$BT/apksigner" sign --ks temp.jks --ks-key-alias filter --ks-pass "pass:$PASS" --key-pass "pass:$PASS" --out Blue-black-splash-fixed.apk aligned.apk
+          "$BT/apksigner" verify --verbose Blue-black-splash-fixed.apk
+          "$BT/aapt" dump badging Blue-black-splash-fixed.apk | head -n 8
+          sha256sum Blue-black-splash-fixed.apk
+      - name: Verify rebuilt logic and preserve native libraries
+        run: |
+          set -euo pipefail
+          apktool d -f Blue-black-splash-fixed.apk -o verify-decoded >/dev/null
+          python3 <<'PY'
+          from pathlib import Path
+          import hashlib
+          h = Path("verify-decoded/smali/b3/j.smali").read_text()
+          a, b = h.index(".method public static a()I"), h.index(".end method", h.index(".method public static a()I"))
+          m = h[a:b]
+          if m.count("0x7f0") != 2 or m.count("0x7d3") != 1 or "0x7f6" in m:
+              raise SystemExit("Wrong rebuilt API-specific window types")
+          svc = Path("verify-decoded/smali/com/eyefilter/nightmode/bluelightfilter/service/FilterService.smali").read_text()
+          for x in ("NativeUtil;->getFlag()I", "NativeUtil;->getFormat()I", "setFilterColor(I)V", "setDimColor(I)V", "WindowManager;->addView"):
+              if x not in svc: raise SystemExit("Missing original filter code: " + x)
+          def hashes(root):
+              return {p.relative_to(root / "lib").as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in (root / "lib").rglob("*") if p.is_file()}
+          if hashes(Path("decoded")) != hashes(Path("verify-decoded")):
+              raise SystemExit("Native libraries changed")
+          if "BlueBlackLaunchTheme2026" not in Path("verify-decoded/AndroidManifest.xml").read_text():
+              raise SystemExit("Dark splash theme missing")
+          print("Verified API branches, unchanged filter/color code, unchanged native libraries, and dark splash theme.")
+          PY
+      - name: Commit APK
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Blue-black-splash-fixed.apk
+          git commit -m "Add touch-safe Blue Light Filter APK"
+          git push
